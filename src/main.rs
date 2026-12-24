@@ -15,18 +15,15 @@ mod confidence;
 
 use buffer::{CoverageBuffer, BUFFER_SIZE};
 
-/// 実験データの CSV ファイル
-const DATA_PATH: &str = "./magnetic_data/data-set_2.csv";
+const DATA_SET_1: &str = "./magnetic_data/data-set_1.csv";
+const DATA_SET_2: &str = "./magnetic_data/data-set_2.csv";
+/// 実験データは DATA_SET_1 と DATA_SET_2 から選ぶ。
+const DATA_PATH: &str = DATA_SET_1;
 
-/// 事前評価：等方性 × 充足度がこの値以上なら楕円体フィッティングを行う。
+/// 事前評価：満杯のバッファの等方性がこの値以上なら楕円体フィッティングを行う。
 const PRE_THRESHOLD: f32 = 0.2;
-/// 事後評価：フィットした楕円体の中心を基準にした殻らしさがこの値以上なら、その結果を採用する。
-const POST_THRESHOLD: f32 = 0.8;
-
-/// スナップショットを出力するステップ
-//const SNAPSHOT_STEPS: &[usize] = &[300, 900, 1500, 2000];  // data-set1用
-//const SNAPSHOT_STEPS: &[usize] = &[1500, 2500, 3500, 4500, 5500];  // data-set1用　2回繰り返したとき
-const SNAPSHOT_STEPS: &[usize] = &[1000, 3000, 6000, 9000];  // data-set2用
+/// 事後評価：推定オフセットを引いた点群の殻らしさがこの値以上なら、その結果を採用する。
+const POST_THRESHOLD: f32 = 0.9;
 
 /// 2回目のデータに加える固定オフセット
 //const OFFSET_2ND: Vector3<f32> = Vector3::new(0.2, 0.3, -0.01);
@@ -39,14 +36,22 @@ const RESULT_HEADER: &str = concat!(
 
 fn main() {
     let mag_samples = load_csv(DATA_PATH);
+    // 記事のスナップショットと同じステップでバッファを出力する。
+    let snapshot_steps: &[usize] = match DATA_PATH {
+        DATA_SET_1 => &[500, 740, 2000, 4000],
+        DATA_SET_2 => &[1000, 2800, 6000, 9000],
+        _ => &[],
+    };
+
     // 同じデータを2回繰り返して途中でオフセット値が変わった場合に適応できるか確認する。
+    //let snapshot_steps: &[usize] = &[1500, 2500, 3500, 4500, 5500];  // data-set1用
     //let mag_samples: Vec<Vector3<f32>> = mag_samples.iter().copied()
     //    .chain(mag_samples.iter().map(|&s| s + OFFSET_2ND))
     //    .collect();
 
     let mut buf = CoverageBuffer::new();
-    // 採用中の較正パラメータ（中心, 補正行列）
-    let mut center = Vector3::zeros();
+    // 採用中の較正パラメータ（オフセット、補正行列）
+    let mut offset = Vector3::zeros();
     let mut correction = Matrix3x3::identity();
 
     // result フォルダを一度削除して作り直す（前回のCSVが残らないようにする）
@@ -84,21 +89,21 @@ fn main() {
         let ages = &mut buf_ages[..n];
 
         // 二段階の信頼度で較正パラメータを更新する。
-        // 事前評価（等方性 × 充填度）を通ったら球面フィッティングの計算を行い、
-        // 事後評価（推定中心基準の殻らしさ）を通ったら採用する。
+        // 満杯のバッファが事前評価を通ったら楕円体フィッティングを行い、
+        // 事後評価（オフセット補正後の殻らしさ）を通ったら採用する。
         let pre_score = confidence::pre_score(points);
         let mut post_score = 0.0;
         let mut accepted = false;
         if pre_score >= PRE_THRESHOLD {
-            if let Some((c, w)) = calibrator::fit(points) {
-                post_score = confidence::post_score(points, c);
+            if let Some((h, w)) = calibrator::fit(points) {
+                post_score = confidence::post_score(points, h);
                 if post_score >= POST_THRESHOLD {
-                    (center, correction) = (c, w);
+                    (offset, correction) = (h, w);
                     accepted = true;
                 }
             }
         }
-        let calibrated = calibrator::calibrate(raw, center, correction);
+        let calibrated = calibrator::calibrate(raw, offset, correction);
 
         // バッファ内のage統計（min/median/mean/max）を計算
         ages.sort_unstable();
@@ -112,7 +117,7 @@ fn main() {
             result,
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             k,
-            center[0], center[1], center[2],
+            offset[0], offset[1], offset[2],
             correction[(0,0)], correction[(1,1)], correction[(2,2)],
             correction[(0,1)], correction[(0,2)], correction[(1,2)],
             calibrated[0], calibrated[1], calibrated[2],
@@ -124,14 +129,14 @@ fn main() {
         .unwrap();
 
         // スナップショット出力
-        if SNAPSHOT_STEPS.contains(&k) {
+        if snapshot_steps.contains(&k) {
             println!("--- k {} ---", k);
             println!("  buffer: {}/{} points", n, BUFFER_SIZE);
 
             // バッファ内の点を出力
-            write_buffer_snapshot(k, points, &center);
+            write_buffer_snapshot(k, points, &offset);
 
-            println!("  center: [{:.4}, {:.4}, {:.4}]", center[0], center[1], center[2]);
+            println!("  offset: [{:.4}, {:.4}, {:.4}]", offset[0], offset[1], offset[2]);
             println!("  correction diag: [{:.4}, {:.4}, {:.4}]",
                 correction[(0,0)], correction[(1,1)], correction[(2,2)]);
             println!("  pre_score: {:.4}, post_score: {:.4}", pre_score, post_score);
@@ -139,13 +144,13 @@ fn main() {
     }
 }
 
-/// 指定ステップにおけるバッファ内の点とその時の中心座標をCSVに書き出す．
-fn write_buffer_snapshot(k: usize, points: &[Vector3<f32>], center: &Vector3<f32>) {
+/// 指定ステップにおけるバッファ内の点とその時のオフセットをCSVに書き出す。
+fn write_buffer_snapshot(k: usize, points: &[Vector3<f32>], offset: &Vector3<f32>) {
     let path = format!("./result/result_buffer_step{}.csv", k);
     let mut f = BufWriter::new(File::create(&path).unwrap());
     f.write_all(b"x,y,z,cx,cy,cz\n").unwrap();
     for p in points {
-        writeln!(f, "{},{},{},{},{},{}", p[0], p[1], p[2], center[0], center[1], center[2]).unwrap();
+        writeln!(f, "{},{},{},{},{},{}", p[0], p[1], p[2], offset[0], offset[1], offset[2]).unwrap();
     }
 }
 

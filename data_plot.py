@@ -82,7 +82,7 @@ for key in ["D12", "D13", "D23"]:
 ax_scale.legend(loc="lower right")
 
 # 信頼度スコア（事前評価・事後評価としきい値）
-ax_confidence.plot(k, result["pre_score"],  color="#0072B2", linewidth=1.0, label="Pre: isotropy × fill")
+ax_confidence.plot(k, result["pre_score"],  color="#0072B2", linewidth=1.0, label="Pre: isotropy (full buffer)")
 ax_confidence.plot(k, result["post_score"], color="#D55E00", linewidth=1.0, label="Post: shell-likeness")
 ax_confidence.axhline(result["pre_threshold"][0],  color="#0072B2", linestyle="--", linewidth=0.8)
 ax_confidence.axhline(result["post_threshold"][0], color="#D55E00", linestyle="--", linewidth=0.8)
@@ -162,9 +162,9 @@ if buffer_files:
         step = step_from_path(fpath)
         buf_data = load_csv(fpath)
 
-        # centerで正規化（中心化→単位ベクトル化）
-        center = np.array([buf_data["cx"][0], buf_data["cy"][0], buf_data["cz"][0]])
-        pts = np.column_stack([buf_data["x"], buf_data["y"], buf_data["z"]]) - center
+        # オフセットを引いてから単位ベクトル化する
+        offset = np.array([buf_data["cx"][0], buf_data["cy"][0], buf_data["cz"][0]])
+        pts = np.column_stack([buf_data["x"], buf_data["y"], buf_data["z"]]) - offset
         pts /= np.linalg.norm(pts, axis=1, keepdims=True)
         norm_x, norm_y, norm_z = pts[:, 0], pts[:, 1], pts[:, 2]
 
