@@ -1,82 +1,88 @@
-//! 地磁気較正アルゴリズム
-//! 
-//! 楕円体フィッティングによるオフセット・スケーリング較正
+//! 楕円体フィッティングによる地磁気センサの較正
 
-use super::na::{Cholesky, SMatrix, SVector};
-use super::{Vector3, Vector10, Matrix3x3};
+use super::na::{SMatrix, SVector, matrix};
+use super::{Matrix3x3, Vector3, Vector10};
 
-
-/// 最小二乗法で点群に楕円体を当てはめ、推定オフセットと補正行列を返す。
-///
-/// 二次式 Ax² + By² + Cz² + 2Dxy + 2Exz + 2Fyz + 2Gx + 2Hy + 2Iz + J = 0 に
-/// 拘束 A + B + C = 1 を入れ、C = 1 − A − B を代入すると
-/// uᵀv = −z²（u = [x²−z², y²−z², 2xy, 2xz, 2yz, 2x, 2y, 2z, 1], v = [A, B, D, E, F, G, H, I, J]）
-/// の線形最小二乗になる。正規方程式 (Σuuᵀ)v = −Σu z² を Cholesky 分解で解く。
-///
-/// 点が足りない・平面に潰れているなどで解けない場合や、楕円体として解釈できない場合は `None`。
-pub fn fit(points: &[Vector3<f32>]) -> Option<(Vector3<f32>, Matrix3x3<f32>)> {
-    let mut m = SMatrix::<f32, 9, 9>::zeros();
-    let mut rhs = SVector::<f32, 9>::zeros();
-    for p in points {
-        let (x, y, z) = (p[0], p[1], p[2]);
-        let u = SVector::<f32, 9>::from([
-            x * x - z * z, y * y - z * z,
-            2.0 * x * y, 2.0 * x * z, 2.0 * y * z,
-            2.0 * x, 2.0 * y, 2.0 * z,
+/// 最小二乗法で楕円体の係数 A〜J を求める。
+fn fit_coefficients(points: &[Vector3<f32>]) -> Option<Vector10<f32>> {
+    // U の各行は uᵢᵀ、b の各成分は −Zᵢ²。UᵀU と Uᵀb を1点ずつ積算する。
+    let mut ut_u = SMatrix::<f32, 9, 9>::zeros();
+    let mut ut_b = SVector::<f32, 9>::zeros();
+    for point in points {
+        let (x, y, z) = (point.x, point.y, point.z);
+        let u_i = SVector::<f32, 9>::from([
+            x * x - z * z,
+            y * y - z * z,
+            2.0 * x * y,
+            2.0 * x * z,
+            2.0 * y * z,
+            2.0 * x,
+            2.0 * y,
+            2.0 * z,
             1.0,
         ]);
-        m += u * u.transpose();
-        rhs -= u * (z * z);
+        let b_i = -(z * z);
+        ut_u += u_i * u_i.transpose();
+        ut_b += u_i * b_i;
     }
-    let v = Cholesky::new(m)?.solve(&rhs);
 
-    let theta = Vector10::<f32>::from([
-        v[0], v[1], 1.0 - v[0] - v[1],
-        v[2], v[3], v[4],
-        v[5], v[6], v[7],
-        v[8],
-    ]);
-    extract_full_ellipsoid_params(theta)
+    // 正規方程式 (UᵀU)v = Uᵀb を解き、制約 A + B + C = 1 から C を戻す。
+    let v = ut_u.cholesky()?.solve(&ut_b);
+    let [a, b, d, e, f, g, h, i, j] = v.into();
+    let c = 1.0 - a - b;
+    Some(Vector10::from([a, b, c, d, e, f, g, h, i, j]))
 }
 
-/// オフセット `h` と補正行列 `w` で計測値を較正する。
-pub fn calibrate(point: Vector3<f32>, h: Vector3<f32>, w: Matrix3x3<f32>) -> Vector3<f32> {
-    w * (point - h)
-}
+/// 楕円体の係数からオフセットと補正行列を取り出す。
+/// 正規方程式が解けない場合や、楕円体が得られない場合は None を返す。
+pub fn fit(points: &[Vector3<f32>]) -> Option<(Vector3<f32>, Matrix3x3<f32>)> {
+    let coefficients = fit_coefficients(points)?;
+    if !coefficients.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let [a, b, c, d, e, f, g, h, i, j] = coefficients.into();
 
-/// θ = [A, B, C, D, E, F, G, H, I, J] からオフセットと補正行列を抽出する。
-///
-/// 二次形式行列: Q = [[A, D, E], [D, B, F], [E, F, C]]
-/// 線形項: p = [G, H, I]ᵀ
-/// 定数項: J
-///
-/// オフセット h は Qh = −p を解いて求める。
-/// 正規化定数 d = −pᵀh − J により (x−h)ᵀ (Q/d) (x−h) = 1。
-/// Q = LLᵀ と分解すると、補正行列 W = Lᵀ/√d は WᵀW = Q/d を満たす。
-fn extract_full_ellipsoid_params(mut theta: Vector10<f32>) -> Option<(Vector3<f32>, Matrix3x3<f32>)> {
-    if theta[0] < 0.0 { theta = -theta; }
+    // 二次の項から Q、一次の項から p を取り出す。
+    let q = matrix![
+        a, d, e;
+        d, b, f;
+        e, f, c
+    ];
+    let p = Vector3::new(g, h, i);
 
-    let (a, b, c) = (theta[0], theta[1], theta[2]);
-    let (d, e, f) = (theta[3], theta[4], theta[5]);
-    let j = theta[9];
+    // ĥ = −Q⁻¹p。Q の正定値性を確認しながら Qĥ = −p を解く。
+    let h_hat = q.cholesky()?.solve(&(-p));
 
-    // 二次形式行列 Q と線形項 p
-    let q = Matrix3x3::<f32>::new(
-        a, d, e,
-        d, b, f,
-        e, f, c,
-    );
-    let p = Vector3::<f32>::new(theta[6], theta[7], theta[8]);
-
-    // Q の Cholesky 分解でオフセットと補正行列を求める
-    let chol = Cholesky::new(q)?;
-    let h = chol.solve(&(-p));
-
-    let denom = -p.dot(&h) - j;
-    if !denom.is_finite() || denom <= 0.0 {
+    // d = ĥᵀQĥ − J
+    let d = h_hat.dot(&(q * h_hat)) - j;
+    if !d.is_finite() || d <= 0.0 {
         return None;
     }
 
-    let w = chol.l().transpose() / denom.sqrt();
-    Some((h, w))
+    // Q = VΛVᵀ
+    let eig = q.symmetric_eigen();
+    let v = eig.eigenvectors;
+    let lambda = eig.eigenvalues;
+    // 正定値対称平方根を求めるため、固有値が全て有限かつ正であることを確認する。
+    if !lambda.iter().all(|&x| x.is_finite() && x > 0.0) {
+        return None;
+    }
+
+    // W = V√ΛVᵀ / √d
+    let sqrt_lambda = matrix![
+        lambda[0].sqrt(), 0.0,              0.0;
+        0.0,              lambda[1].sqrt(), 0.0;
+        0.0,              0.0,              lambda[2].sqrt()
+    ];
+    let w = (v * sqrt_lambda * v.transpose()) / d.sqrt();
+    if !w.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    
+    Some((h_hat, w))
+}
+
+/// オフセットと補正行列を使って計測値を補正する。
+pub fn calibrate(point: Vector3<f32>, h: Vector3<f32>, w: Matrix3x3<f32>) -> Vector3<f32> {
+    w * (point - h)
 }

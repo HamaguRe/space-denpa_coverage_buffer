@@ -53,6 +53,9 @@ fn main() {
     // 採用中の較正パラメータ（オフセット、補正行列）
     let mut offset = Vector3::zeros();
     let mut correction = Matrix3x3::identity();
+    // バッファが変わらない間は、グラフ用のスコアも前回のままにする。
+    let mut pre_score = 0.0;
+    let mut post_score = 0.0;
 
     // result フォルダを一度削除して作り直す（前回のCSVが残らないようにする）
     let _ = fs::remove_dir_all("./result");
@@ -73,7 +76,7 @@ fn main() {
         let raw = mag_samples[k];
 
         // バッファ更新
-        buf.update(raw);
+        let buffer_updated = buf.update(raw);
 
         // バッファの中身（点とage）を集め、エントリのageを全点書き出す（グラフ描画用）
         let mut buf_points = [Vector3::zeros(); BUFFER_SIZE];
@@ -88,14 +91,12 @@ fn main() {
         let points = &buf_points[..n];
         let ages = &mut buf_ages[..n];
 
-        // 二段階の信頼度で較正パラメータを更新する。
-        // 満杯のバッファが事前評価を通ったら楕円体フィッティングを行い、
-        // 事後評価（オフセット補正後の殻らしさ）を通ったら採用する。
-        let pre_score = confidence::pre_score(points);
-        let mut post_score = 0.0;
+        // accepted はこのステップで新たに採用したときだけ true。
         let mut accepted = false;
-        if pre_score >= PRE_THRESHOLD {
-            if let Some((h, w)) = calibrator::fit(points) {
+        if buffer_updated {
+            pre_score = confidence::pre_score(points);
+            post_score = 0.0;
+            if pre_score >= PRE_THRESHOLD && let Some((h, w)) = calibrator::fit(points) {
                 post_score = confidence::post_score(points, h);
                 if post_score >= POST_THRESHOLD {
                     (offset, correction) = (h, w);
@@ -103,6 +104,7 @@ fn main() {
                 }
             }
         }
+        // バッファに追加しなかった計測値も、最新の採用値で補正する。
         let calibrated = calibrator::calibrate(raw, offset, correction);
 
         // バッファ内のage統計（min/median/mean/max）を計算

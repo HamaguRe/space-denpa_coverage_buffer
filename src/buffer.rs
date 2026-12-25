@@ -117,10 +117,11 @@ impl CoverageBuffer {
         self.crowded = (crowded_idx, min_sq);
     }
 
-    /// 新しい地磁気計測値を投入する。
+    /// 新しい地磁気計測値が得られた場合の処理
     /// 
-    /// 既存点が最密ペア距離の半分以内ならスキップする。
-    pub fn update(&mut self, point: Vector3<f32>) {
+    /// 新しい点を追加したとき（満杯時の置き換えを含む）だけ true を返す。
+    /// 既存点に近すぎる場合は年齢も更新せず、false を返す。
+    pub fn update(&mut self, point: Vector3<f32>) -> bool {
         // 1. 新点の最近傍距離と、空きスロットを調べる。
         let mut dn_sq = f32::INFINITY;  // 新点と既存点の二乗距離の最小値。空なら∞。
         let mut empty_idx = None;  // 追加先に使える空きスロット
@@ -134,7 +135,7 @@ impl CoverageBuffer {
         // 空きスロットの有無にかかわらず、既存点に近ければスキップする。
         // 既存点が2点未満ならdmin_sqは0なので、同一点だけが弾かれる。
         if dn_sq <= 0.25 * self.crowded.1 {  // 二乗距離なので係数は0.5^2=0.25
-            return;
+            return false;
         }
 
         // 2. 空きがあればそのまま追加し、満杯なら最密集点を置き換える。
@@ -150,6 +151,7 @@ impl CoverageBuffer {
 
         // 4. 最密集点を再探索
         self.search_crowded_point();
+        true
     }
 
     /// バッファをリセットする
