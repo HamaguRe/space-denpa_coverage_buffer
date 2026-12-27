@@ -18,36 +18,27 @@ use buffer::{CoverageBuffer, BUFFER_SIZE};
 const DATA_SET_1: &str = "./magnetic_data/data-set_1.csv";
 const DATA_SET_2: &str = "./magnetic_data/data-set_2.csv";
 /// 実験データは DATA_SET_1 と DATA_SET_2 から選ぶ。
-const DATA_PATH: &str = DATA_SET_1;
+const DATA_PATH: &str = DATA_SET_2;
 
-/// 事前評価：満杯のバッファの等方性がこの値以上なら楕円体フィッティングを行う。
+/// 事前評価の閾値
 const PRE_THRESHOLD: f32 = 0.2;
-/// 事後評価：推定オフセットを引いた点群の殻らしさがこの値以上なら、その結果を採用する。
-const POST_THRESHOLD: f32 = 0.9;
-
-/// 2回目のデータに加える固定オフセット
-//const OFFSET_2ND: Vector3<f32> = Vector3::new(0.2, 0.3, -0.01);
+/// 事後評価の閾値
+const POST_THRESHOLD: f32 = 0.6;
 
 /// result_*.csv のヘッダ
 const RESULT_HEADER: &str = concat!(
     "TimeStep,b_x,b_y,b_z,D11,D22,D33,D12,D13,D23,calib_x,calib_y,calib_z,",
-    "pre_score,post_score,accepted,pre_threshold,post_threshold,age_min,age_median,age_mean,age_max,buffer_count\n",
+    "pre_score,post_score,accepted,pre_threshold,post_threshold,age_min,age_mean,age_max,buffer_count\n",
 );
 
 fn main() {
     let mag_samples = load_csv(DATA_PATH);
     // 記事のスナップショットと同じステップでバッファを出力する。
     let snapshot_steps: &[usize] = match DATA_PATH {
-        DATA_SET_1 => &[500, 740, 2000, 4000],
-        DATA_SET_2 => &[1000, 2800, 6000, 9000],
+        DATA_SET_1 => &[500, 800, 2000, 4000],
+        DATA_SET_2 => &[1000, 3600, 6000, 9000],
         _ => &[],
     };
-
-    // 同じデータを2回繰り返して途中でオフセット値が変わった場合に適応できるか確認する。
-    //let snapshot_steps: &[usize] = &[1500, 2500, 3500, 4500, 5500];  // data-set1用
-    //let mag_samples: Vec<Vector3<f32>> = mag_samples.iter().copied()
-    //    .chain(mag_samples.iter().map(|&s| s + OFFSET_2ND))
-    //    .collect();
 
     let mut buf = CoverageBuffer::new();
     // 採用中の較正パラメータ（オフセット、補正行列）
@@ -80,44 +71,45 @@ fn main() {
 
         // バッファの中身（点とage）を集め、エントリのageを全点書き出す（グラフ描画用）
         let mut buf_points = [Vector3::zeros(); BUFFER_SIZE];
-        let mut buf_ages = [0u16; BUFFER_SIZE];
+        let mut age_min = u16::MAX;
+        let mut age_max = 0;
+        let mut age_sum = 0.0;
         let mut n = 0;
         for entry in buf.entries() {
             buf_points[n] = entry.point;
-            buf_ages[n] = entry.age;
+            age_min = age_min.min(entry.age);
+            age_max = age_max.max(entry.age);
+            age_sum += entry.age as f32;
             n += 1;
             writeln!(age_entries, "{},{}", k, entry.age).unwrap();
         }
         let points = &buf_points[..n];
-        let ages = &mut buf_ages[..n];
 
-        // accepted はこのステップで新たに採用したときだけ true。
-        let mut accepted = false;
+        let mut accepted = false;  // 較正パラメータを更新したらtrue
         if buffer_updated {
+            // 事前評価
             pre_score = confidence::pre_score(points);
             post_score = 0.0;
             if pre_score >= PRE_THRESHOLD && let Some((h, w)) = calibrator::fit(points) {
+                // 事後評価
                 post_score = confidence::post_score(points, h);
                 if post_score >= POST_THRESHOLD {
-                    (offset, correction) = (h, w);
+                    (offset, correction) = (h, w);  // 事後評価を通ったので較正パラメータを更新
                     accepted = true;
                 }
             }
         }
-        // バッファに追加しなかった計測値も、最新の採用値で補正する。
+
+        // 較正
         let calibrated = calibrator::calibrate(raw, offset, correction);
 
-        // バッファ内のage統計（min/median/mean/max）を計算
-        ages.sort_unstable();
-        let age_min = ages[0];
-        let age_max = ages[n - 1];
-        let age_median = ages[n / 2];
-        let age_mean = ages.iter().map(|&a| a as f32).sum::<f32>() / n as f32;
+        // -------------- グラフ作成用の処理 ------------- //
+        let age_mean = age_sum / n as f32;
 
         // 毎ステップ result_*.csv に書き出す
         writeln!(
             result,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             k,
             offset[0], offset[1], offset[2],
             correction[(0,0)], correction[(1,1)], correction[(2,2)],
@@ -125,7 +117,7 @@ fn main() {
             calibrated[0], calibrated[1], calibrated[2],
             pre_score, post_score, u8::from(accepted),
             PRE_THRESHOLD, POST_THRESHOLD,
-            age_min, age_median, age_mean, age_max,
+            age_min, age_mean, age_max,
             n,
         )
         .unwrap();
@@ -143,6 +135,7 @@ fn main() {
                 correction[(0,0)], correction[(1,1)], correction[(2,2)]);
             println!("  pre_score: {:.4}, post_score: {:.4}", pre_score, post_score);
         }
+        // ---------- グラフ作成用の処理ここまで ---------- //
     }
 }
 

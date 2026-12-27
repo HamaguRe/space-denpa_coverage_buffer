@@ -7,9 +7,10 @@ use nalgebra::Vector3;
 /// バッファサイズ
 pub const BUFFER_SIZE: usize = 16;
 
-/// バッファ内年齢閾値を調整する係数（小さすぎるとバッファが機能しないので注意）
+/// 寿命係数
 ///
 /// バッファ内年齢の平均値×LIFETIME_THR_COEFを越えた点は削除される。
+/// この値を小さくしすぎるとバッファが機能しなくなるので注意。
 const LIFETIME_THR_COEF: f32 = 10.0;
 
 /// 計測値の寿命を管理するための構造体
@@ -37,28 +38,6 @@ impl CoverageBuffer {
     /// 有効なエントリをスロット順に参照する。
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.buffer.iter().flatten()
-    }
-
-    /// 寿命閾値を計算
-    ///
-    /// バッファ内年齢の平均値×AGE_THRESHOLDを寿命閾値とする。
-    fn lifetime_threshold(&self) -> u16 {
-        // 平均値計算（中央値は計算コストが高いから平均値にした）
-        let mut mean = 0.0;
-        let mut n: usize = 0;
-        for slot in &self.buffer {
-            if let Some(entry) = slot {
-                mean += entry.age as f32;
-                n += 1;
-            }
-        }
-        if n == 0 {
-            return u16::MAX;
-        }
-        mean /= n as f32;
-
-        // 寿命閾値
-        (mean * LIFETIME_THR_COEF) as u16
     }
 
     /// 指定したインデックスに点を挿入し、挿入した点以外のageをインクリメントする。
@@ -122,7 +101,8 @@ impl CoverageBuffer {
     /// 新しい点を追加したとき（満杯時の置き換えを含む）だけ true を返す。
     /// 既存点に近すぎる場合は年齢も更新せず、false を返す。
     pub fn update(&mut self, point: Vector3<f32>) -> bool {
-        // 1. 新点の最近傍距離と、空きスロットを調べる。
+        // --- Step1: 新点をバッファに追加 ---
+        // 新点の最近傍距離と、空きスロットを調べる。
         let mut dn_sq = f32::INFINITY;  // 新点と既存点の二乗距離の最小値。空なら∞。
         let mut empty_idx = None;  // 追加先に使える空きスロット
         for (i, slot) in self.buffer.iter().enumerate() {
@@ -138,18 +118,25 @@ impl CoverageBuffer {
             return false;
         }
 
-        // 2. 空きがあればそのまま追加し、満杯なら最密集点を置き換える。
+        // 空きがあればそのまま追加し、満杯なら最密集点を置き換える。
         self.insert(empty_idx.unwrap_or(self.crowded.0), point);
 
-        // 3. 寿命閾値を超えた点を削除
-        let thr = self.lifetime_threshold();
+        // --- Step2: 寿命閾値を超えた点を削除 ---
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for entry in self.entries() {
+            sum += entry.age as f32;
+            n += 1.0;
+        }
+        let thr = (sum / n * LIFETIME_THR_COEF) as u16;
+
         for slot in &mut self.buffer {
             if slot.as_ref().is_some_and(|entry| entry.age > thr) {
                 *slot = None;
             }
         }
 
-        // 4. 最密集点を再探索
+        // --- Step3: 最密集点を再探索 ---
         self.search_crowded_point();
         true
     }

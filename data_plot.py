@@ -103,10 +103,9 @@ _ages_all = age_entries["age"]
 _mask     = (_ts_all.astype(int) % _age_step) == 0
 ax_age.scatter(_ts_all[_mask], _ages_all[_mask], s=1, color="green", alpha=0.3, zorder=1)
 
-# min/median/maxの線を散布図の上に重ねる
+# min/mean/maxの線を散布図の上に重ねる
 ax_age.plot(k, result["age_max"],    color="tomato",     label="max",    zorder=2)
 ax_age.plot(k, result["age_mean"],   color="purple",   label="mean",   zorder=2)
-ax_age.plot(k, result["age_median"], color="darkorange", label="median", zorder=2)
 ax_age.plot(k, result["age_min"],    color="steelblue",  label="min",    zorder=2)
 ax_age.set_xlim(0, k[-1])
 ax_age.set_ylim(bottom=0)
@@ -119,7 +118,7 @@ ax_count.set_ylim(0, 20)
 
 # 凡例を左軸側にまとめる
 handles_left, labels_left = ax_age.get_legend_handles_labels()
-ax_age.legend(handles_left + [h_count], labels_left + ["Buffer count"], loc="upper left", ncol=3)
+ax_age.legend(handles_left + [h_count], labels_left + ["Buffer count"], loc="upper left", ncol=2)
 fig1.savefig("./result/parameters.png", dpi=150, bbox_inches="tight")
 
 # --- 元データと較正したデータを3Dプロットで比較するウィンドウ
